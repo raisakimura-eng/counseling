@@ -6,6 +6,7 @@ JS で描画される。build.py は EMBED の行だけを差し替え、CSS / J
 compute() / board() は JS の compute() / build() / render() の数値部分を1行ずつ移したもの。
 JS を変えたらここも合わせる（check_render.js が Chromium の表示とこの再現を突き合わせる）。
 """
+import datetime as dt
 import decimal
 import math
 import json
@@ -107,6 +108,7 @@ class Calc:
         for r in D['T']:
             g, cat, item, tanto, couns = r[:5]
             dur = r[5] if len(r) > 5 and isinstance(r[5], (int, float)) and not isinstance(r[5], bool) else None
+            std = (r[6] if len(r) > 6 else None) or None
             if isinstance(g, str) and '->' in g:
                 path = [s.strip() for s in g.split('->')[1:]]
                 continue
@@ -117,7 +119,7 @@ class Calc:
                 continue
             leaves.append(dict(perf=[x for x in map(self.canon, (path[di - 1] or '').split(',')) if x],
                                date=dstr(path[di]), pt=norm(path[di + 1] if di + 1 < len(path) else None),
-                               cat=cat, item=item, tanto=self.canon(tanto), dur=dur))
+                               cat=cat, item=item, tanto=self.canon(tanto), dur=dur, std=std))
         proc = [l for l in leaves if l['item'] is not None]
         dates = sorted({l['date'] for l in proc if l['date']})
         is_m = bool(day) and len(day) == 7   # 'YYYY-MM' = 月の表示
@@ -149,6 +151,10 @@ class Calc:
         for l in proc:
             if l['dur'] is not None and any(p in roster for p in l['perf']):
                 menu_dur.setdefault(l['item'], []).append(l['dur'])
+        S = D.get('std') or {}
+        std_recs = [dict(ns=[p for p in l['perf'] if p in roster], d=l['date'], s=l['std'], v=l['dur']) for l in proc
+                    if l['std'] and l['dur'] is not None and S.get(l['std']) is not None]
+        std_recs = [x for x in std_recs if x['ns']]
         for l in proc:
             if l['tanto'] and l['tanto'] not in l['perf'] and any(map(self.is_doctor, l['perf'])) and l['tanto'] in roster:
                 roster[l['tanto']]['assist'] += 1
@@ -204,7 +210,7 @@ class Calc:
                 resp[k]['text'] = val
         resp_list = [x for x in resp.values() if x.get('score') is not None or x.get('text')]
         return dict(proc=proc, dates=dates, roster=roster, resp=resp_list, shine=shine, p0=p0, p1=p1, day=day,
-                    isM=is_m, ndays=len(sel) if is_m else None, menuDur=menu_dur,
+                    isM=is_m, ndays=len(sel) if is_m else None, menuDur=menu_dur, stdRecs=std_recs, std=S,
                     est_unassigned=est_unassigned, pDates={v['d'] for v in visits.values()},
                     sDates={dstr(r[0]) for r in D['S']})
 
@@ -438,5 +444,127 @@ def views(html_or_embed, cfg):
         C = call if day is None else calc.compute(D, day)
         for mode in ('same', 'all'):
             rows = calc.board(C, mode)
-            out[(day or 'ALL', mode)] = (calc.tiles(C, rows, call), {r['name']: r for r in rows})
+            t = calc.tiles(C, rows, call)
+            t['std'] = std_view(C, call, [r for r in rows if r['inTreat']])
+            out[(day or 'ALL', mode)] = (t, {r['name']: r for r in rows})
     return out
+
+
+# 標準時間の定着（2026-11-30、オーナーの依頼）: 「施術時間（目安）」のタブの上に、施術時間（目安）が標準時間
+# （data/nurse_standard_times.csv、aggregate.std_menu で KOS の施術名と対応）以内だった割合を、看護師別・メニュー別と
+# 週ごと（全期間、月曜はじまり）で出す。T の明細の7列目＝標準のメニュー名、EMBED.std＝メニュー名→分。何度かけても同じ。
+STD_HTML = r'''  <section class="panel" id="tabStd" data-tab="dur" hidden>
+    <div class="sec-head"><h2>標準時間の定着</h2><p>施術時間（目安）が標準時間以内だった割合。週ごとの列は全期間（月曜はじまり、3件未満は「–」）</p></div>
+    <div class="tiles" id="stdTiles" style="margin-bottom:16px"></div>
+    <h3 style="font-size:14px;margin:8px 0">看護師別</h3>
+    <div class="scroll" id="stdNurse"></div>
+    <h3 style="font-size:14px;margin:18px 0 8px">メニュー別</h3>
+    <div class="scroll" id="stdMenu"></div>
+    <p class="sub" style="margin:10px 0 0">標準時間：オーナー提供の施術目安時間。KOS の施術名で対応づけ（追加ショット・追加kJ や対応の無い施術は対象外）。施術時間（目安）は入力の遅れを含むので、率の水準よりも週ごとの推移で定着を見る。期間（全期間・月・日）は上のボタンと共通（週ごとの列を除く）。</p>
+  </section>
+'''
+STD_FN = r'''// 標準時間の定着: 施術時間（目安）≦ 標準時間 の割合。看護師別・メニュー別、週ごとの推移（全期間）
+const wk = d => { const x=new Date(d+'T00:00:00'); x.setDate(x.getDate()-((x.getDay()+6)%7)); const p=v=>String(v).padStart(2,'0'); return `${x.getFullYear()}-${p(x.getMonth()+1)}-${p(x.getDate())}`; };
+function stdStat(recs,S){ if(!recs.length) return null; return {n:recs.length, rate:recs.filter(x=>x.v<=S[x.s]*60).length/recs.length, diff:med(recs.map(x=>x.v-S[x.s]*60)), v:med(recs.map(x=>x.v))}; }
+function stdTables(rows){
+  const S=C.std||{}, recs=C.stdRecs||[], all=CALL.stdRecs||[];
+  if(!Object.keys(S).length){ $('stdTiles').innerHTML=''; $('stdNurse').innerHTML='<p class="sub">標準時間のデータがありません（Excel 読み込みでは出ません）</p>'; $('stdMenu').innerHTML=''; return; }
+  const weeks=[...new Set(all.map(x=>wk(x.d)))].sort();
+  const sd=v=>v==null?'–':(Math.round(v/60)>0?'+':'')+Math.round(v/60)+'分';
+  const wcell=st=>!st?'<td></td>':st.n<3?`<td class="num sub" title="n=${st.n}">–</td>`:`<td class="num" title="n=${st.n}" style="background:color-mix(in srgb, var(--good) ${Math.round(st.rate*60)}%, var(--surface-2));color:${st.rate>0.6?'var(--surface)':'var(--fg)'}">${pct(st.rate)}</td>`;
+  const tot=stdStat(recs,S);
+  $('stdTiles').innerHTML=[['標準時間内率',tot?pct(tot.rate):'–','施術時間（目安）≦ 標準時間'],['対象件数',tot?tot.n:0,'標準時間と対応できた看護師の施術'],['標準との差（中央値）',tot?sd(tot.diff):'–','施術時間（目安）− 標準時間']]
+    .map(([k,v,s])=>`<div class="tile"><span class="k">${k}</span><span class="v num">${v}</span><span class="s">${esc(s)}</span></div>`).join('');
+  const wh=weeks.map(w=>`<th>${md(w)}〜</th>`).join('');
+  const ns=[...rows].sort((a,b)=>b.cnt-a.cnt).map(r=>r.name);
+  const nrow=(label,mine,mineAll,cls)=>{ const st=stdStat(mine,S); return `<tr class="${cls}"><td class="name">${esc(label)}</td><td class="num">${st?st.n:0}</td><td class="num"><b>${st?pct(st.rate):'–'}</b></td><td class="num">${st?sd(st.diff):'–'}</td>${weeks.map(w=>wcell(stdStat(mineAll.filter(x=>wk(x.d)===w),S))).join('')}</tr>`; };
+  $('stdNurse').innerHTML=`<table class="heat"><thead><tr><th>看護師</th><th>対象件数</th><th>標準時間内率</th><th>標準との差</th>${wh}</tr></thead><tbody>${
+    nrow('全体',recs,all,'')+ns.map(n=>nrow(n,recs.filter(x=>x.ns.includes(n)),all.filter(x=>x.ns.includes(n)),selected===n?'sel':'')).join('')}</tbody></table>`;
+  const cnt={}; recs.forEach(x=>cnt[x.s]=(cnt[x.s]||0)+1);
+  const menus=Object.keys(cnt).sort((a,b)=>cnt[b]-cnt[a]||(a<b?-1:a>b?1:0));
+  $('stdMenu').innerHTML=menus.length?`<table class="heat"><thead><tr><th>メニュー</th><th>標準</th><th>件数</th><th>実績（中央値）</th><th>標準との差</th><th>標準時間内率</th>${wh}</tr></thead><tbody>${
+    menus.map(m=>{ const st=stdStat(recs.filter(x=>x.s===m),S), am=all.filter(x=>x.s===m);
+      return `<tr><td class="name">${esc(m)}</td><td class="num">${S[m]}分</td><td class="num">${st.n}</td><td class="num">${Math.round(st.v/60)}分</td><td class="num">${sd(st.diff)}</td><td class="num"><b>${pct(st.rate)}</b></td>${weeks.map(w=>wcell(stdStat(am.filter(x=>wk(x.d)===w),S))).join('')}</tr>`; }).join('')}</tbody></table>`
+    :'<p class="sub">この期間は標準時間と対応できた施術がありません</p>';
+}
+'''
+STD_JS = [
+    ("    const [g,cat,item,tanto,couns,dur]=r;", "    const [g,cat,item,tanto,couns,dur,std]=r;"),
+    ("dur:typeof dur==='number'?dur:null});", "dur:typeof dur==='number'?dur:null, std:std||null});"),
+    ("(menuDur[l.item]=menuDur[l.item]||[]).push(l.dur); }\n",
+     "(menuDur[l.item]=menuDur[l.item]||[]).push(l.dur); }\n"
+     "  const stdRecs=proc.filter(l=>l.std&&l.dur!=null&&(D.std||{})[l.std]!=null)"
+     ".map(l=>({ns:l.perf.filter(p=>roster.has(p)),d:l.date,s:l.std,v:l.dur})).filter(x=>x.ns.length);\n"),
+    ("nurseSet,pDates,sDates,menuDur};", "nurseSet,pDates,sDates,menuDur,stdRecs,std:D.std||{}};"),
+    ("  menuTable(treat);\n", "  menuTable(treat);\n  stdTables(treat);\n"),
+    ("// 施術別の施術時間（目安）: 行＝メニュー", STD_FN + "// 施術別の施術時間（目安）: 行＝メニュー"),
+    ('  <section class="panel" id="tabDur" hidden>\n', STD_HTML + '  <section class="panel" id="tabDur" hidden>\n'),
+    ("(s.id==='tabDur'));", "(s.id==='tabDur'||s.dataset.tab==='dur'));"),
+]
+STD_MARK = 'function stdTables('
+
+
+def migrate_std(html):
+    """公開中のページに「標準時間の定着」を足す（済んでいれば何もしない）。migrate_duration のあとにかける。"""
+    if STD_MARK in html:
+        return html
+    for old, new in STD_JS:
+        if html.count(old) != 1:
+            raise SystemExit(f'STOP: the page is not what migrate_std expects: {old[:60]!r}')
+        html = html.replace(old, new)
+    return html
+
+
+def _wk(d):
+    x = dt.date.fromisoformat(d)
+    return (x - dt.timedelta(days=x.weekday())).isoformat()
+
+
+def _pct(v):
+    return f'{math.floor(v * 100 + 0.5)}%'
+
+
+def _sd(v):
+    if v is None:
+        return '–'
+    k = math.floor(v / 60 + 0.5)
+    return f"{'+' if k > 0 else ''}{k}分"
+
+
+def std_stat(recs, S):
+    if not recs:
+        return None
+    return dict(n=len(recs), rate=sum(1 for x in recs if x['v'] <= S[x['s']] * 60) / len(recs),
+                diff=median([x['v'] - S[x['s']] * 60 for x in recs]), v=median([x['v'] for x in recs]))
+
+
+def std_view(C, call, treat, selected=None):
+    """JS の stdTables() の画面の文字（タイル・看護師別・メニュー別）。"""
+    S, recs, allr = C.get('std') or {}, C.get('stdRecs') or [], call.get('stdRecs') or []
+    if not S:
+        return dict(tiles=[], nurse={}, menu={})
+    weeks = sorted({_wk(x['d']) for x in allr})
+
+    def wcell(st):
+        return '' if not st else '–' if st['n'] < 3 else _pct(st['rate'])
+    tot = std_stat(recs, S)
+    tiles = [_pct(tot['rate']) if tot else '–', str(tot['n'] if tot else 0), _sd(tot['diff']) if tot else '–']
+
+    def nrow(mine, mine_all):
+        st = std_stat(mine, S)
+        return [str(st['n'] if st else 0), _pct(st['rate']) if st else '–', _sd(st['diff']) if st else '–'] + \
+            [wcell(std_stat([x for x in mine_all if _wk(x['d']) == w], S)) for w in weeks]
+    names = [r['name'] for r in sorted(treat, key=lambda r: -r['cnt'])]
+    nurse = {'全体': nrow(recs, allr)}
+    for n in names:
+        nurse[n] = nrow([x for x in recs if n in x['ns']], [x for x in allr if n in x['ns']])
+    cnt = {}
+    for x in recs:
+        cnt[x['s']] = cnt.get(x['s'], 0) + 1
+    menu = {}
+    for m in sorted(cnt, key=lambda k: (-cnt[k], k)):
+        st = std_stat([x for x in recs if x['s'] == m], S)
+        am = [x for x in allr if x['s'] == m]
+        menu[m] = [f'{S[m]}分', str(st['n']), f"{math.floor(st['v'] / 60 + 0.5)}分", _sd(st['diff']), _pct(st['rate'])] + \
+            [wcell(std_stat([x for x in am if _wk(x['d']) == w], S)) for w in weeks]
+    return dict(tiles=tiles, nurse=nurse, menu=menu)

@@ -39,6 +39,14 @@ async function screen(page) {
       const td = [...tr.querySelectorAll('td')];
       return [td[0].textContent.trim(), Object.fromEntries(td.slice(1).map((c, i) => [hs[i + 1], c.innerText.replace(/\s+/g, ' ').trim()]).filter(x => x[1]))];
     })),
+    // 標準時間の定着: タイル・看護師別・メニュー別（行の見出し → マスの文字）
+    std: (() => {
+      const tbl = id => Object.fromEntries([...document.querySelectorAll(`#${id} tbody tr`)].map(tr => {
+        const td = [...tr.querySelectorAll('td')];
+        return [td[0].textContent.trim(), td.slice(1).map(c => c.textContent.replace(/\s+/g, ' ').trim())];
+      }));
+      return { tiles: [...document.querySelectorAll('#stdTiles .tile .v')].map(e => e.textContent.trim()), nurse: tbl('stdNurse'), menu: tbl('stdMenu') };
+    })(),
     comments: +(document.getElementById('vocSub').textContent.match(/^(\d+)件/) || [0, -1])[1],
   }));
 }
@@ -58,6 +66,8 @@ function diff(where, got, exp, errs) {
       errs.push(`${where}: 施術別 ${m} ${JSON.stringify(got.menus[m])} != expected ${JSON.stringify(exp.menus[m])}`);
     if (JSON.stringify(Object.keys(got.menus)) !== JSON.stringify(Object.keys(exp.menus))) errs.push(`${where}: 施術別の並び ${Object.keys(got.menus)} != ${Object.keys(exp.menus)}`);
   }
+  if (exp.std) for (const k of ['tiles', 'nurse', 'menu']) if (JSON.stringify(got.std[k]) !== JSON.stringify(exp.std[k]))
+    errs.push(`${where}: 標準時間 ${k} ${JSON.stringify(got.std[k]).slice(0, 300)} != expected ${JSON.stringify(exp.std[k]).slice(0, 300)}`);
   if (got.comments !== exp.comments) errs.push(`${where}: VOC comments ${got.comments} != expected ${exp.comments}`);
 }
 
@@ -135,6 +145,7 @@ function diff(where, got, exp, errs) {
     await page.click('#tabBar button[data-t="dur"]');
     const tabDur = await page.evaluate(() => ({ dur: !document.getElementById('tabDur').hidden && document.querySelectorAll('#mdur tbody tr').length,
       board: !document.getElementById('board').closest('section').hidden }));
+    if (await page.evaluate(() => document.getElementById('tabStd').hidden || !document.querySelectorAll('#stdNurse tbody tr').length)) errs.push('標準時間の定着が出ない');
     if (!tabDur.dur || tabDur.board) errs.push(`施術時間タブ: 表 ${tabDur.dur} / スコアボード表示 ${tabDur.board}`);
     await scan(page, 'tab dur', errs);
     for (const d of ['2026-11', ...days.filter(x => x && x.length === 10).slice(-1)]) {
