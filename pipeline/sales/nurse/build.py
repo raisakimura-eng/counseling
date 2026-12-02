@@ -83,6 +83,7 @@ def drift(old_v, new_v, settled):
 PAGE_ADD = {
     'DOCTORS': ['渡辺一惠'],                                   # 退職した医師（csv でも医師）。看護師に含めない
     'ALIAS': {'吉澤沙也加': '神田令', '吉澤': '神田令'},        # 同じ人。表示は神田令にまとめる
+    'NON_STAFF': ['辻田大恵'],                                 # 2026-12-02 オーナー決定: 表示・集計しない
     'MENTION': {'阿部彩乃': ['阿部'], '神田令': ['吉澤']},      # 輝き言及の短い呼び名
 }
 
@@ -95,6 +96,7 @@ def merged_config(cfg):
     out = dict(cfg)
     out['DOCTORS'] = list(dict.fromkeys(cfg['DOCTORS'] + [page.norm(n) for n in add.get('DOCTORS', [])] + csv_doctors))
     out['ALIAS'] = {**cfg['ALIAS'], **add.get('ALIAS', {})}
+    out['NON_STAFF'] = list(dict.fromkeys(cfg['NON_STAFF'] + add.get('NON_STAFF', [])))
     mention = {k: list(v) for k, v in cfg['MENTION'].items()}
     for k, v in add.get('MENTION', {}).items():
         mention[k] = list(dict.fromkeys(mention.get(k, []) + v))
@@ -192,7 +194,7 @@ def main():
 
     old_v, new_v = page.views(old, old_cfg), page.views(new, cfg)
     if cfg != old_cfg:
-        for k in ('DOCTORS', 'ALIAS', 'MENTION'):
+        for k in ('DOCTORS', 'NON_STAFF', 'ALIAS', 'MENTION'):
             if cfg[k] != old_cfg[k]:
                 print(f'page constant {k} updated (build.PAGE_ADD / staff_roles.csv)')
     # 日の表示だけ（'YYYY-MM' の月の表示は、その月が続く間は毎日増えるので比べない）

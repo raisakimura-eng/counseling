@@ -83,7 +83,7 @@ python3 -I pipeline/sales/nurse/verify.py $W/current.html $W --table --raw
 
 ## 設定の定数と人の判断が要るもの
 
-`build.py` は毎回、ページの定数 `DOCTORS`・`ALIAS`・`MENTION` を「今のページの値 ＋ `build.PAGE_ADD` ＋ `data/staff_roles.csv` で
+`build.py` は毎回、ページの定数 `DOCTORS`・`NON_STAFF`・`ALIAS`・`MENTION` を「今のページの値 ＋ `build.PAGE_ADD` ＋ `data/staff_roles.csv` で
 ダッシュボード職種が「医師」の人（`DOCTORS`）」に書き直す（足すだけで消さない。同じ入力なら何度実行しても同じ）。
 設定を変えるときは `PAGE_ADD` を直す。日次の実行でもそのまま維持される。`staff_roles.csv` は他のダッシュボードと共有なので、ここからは変えない。
 
@@ -92,6 +92,7 @@ python3 -I pipeline/sales/nurse/verify.py $W/current.html $W --table --raw
   （施術者・施術の評価対象・指名の推定・医師施術の担当）はすべて `isDoctor` で外れる。指名料は「看護師_」の品目だけ。
 - **吉澤沙也加 = 神田令**（同じ人）。`ALIAS` で 吉澤沙也加・吉澤 → 神田令、`MENTION` の神田令に「吉澤」を追加。
 - **阿部彩乃**の `MENTION` に「阿部」。
+- **辻田大恵**は表示・集計しない（2026-12-02 オーナー決定。`PAGE_ADD['NON_STAFF']`。build.py が `NON_STAFF` にも足すようにした）。
 
 Claude の判断（コメントの分類など）は日次では要らない。build.py の WARNING（`--strict-new-staff` で止める）が出たら人が決めて `PAGE_ADD` に足す:
 - `data/staff_roles.csv` に無い名前（新しい人、または表記ゆれ → `ALIAS`）。新しい医師が csv にまだ無いと看護師として出るので、csv への追加か `PAGE_ADD['DOCTORS']`。
