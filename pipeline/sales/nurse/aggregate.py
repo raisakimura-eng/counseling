@@ -11,6 +11,7 @@ T（施術 ≒ 施術タスク統計 get-procedure-task-statistics）
     - 施術名 = procedureName（無ければ ''）、商品名 = productTitle（ドクター診察など商品のない行は None
       → ページで除外）、商品カテゴリ = productCategoryNames を ','、担当者 = assigneeNames を ','、
       担当カウンセラー = counselorNames を ','（明細では空なら None、グループでは「データなし」）。
+    - 明細の8列目 = 単品（その来院の施術が1つだけ）なら 1、9列目 = 完了時刻 'HH:MM'（OKR のタブ）。
     - 明細の7列目 = 標準時間のメニュー名（std_menu。対応が無ければ None）。標準の分は EMBED.std。
     - 明細の6列目 = 施術時間の目安（秒、整数。Excel 版には無い列でページは「–」）。KOS に施術の開始時刻は無いので、
       開始 = 施術者割当（doctorAssignedDateTimeUtc）と同じ来院（scheduleId）の前の施術の完了の遅いほう、
@@ -154,6 +155,10 @@ def t_rows(raw, d0, d1):
     """施術タスク → T（グループ行＋明細行）。"""
     recs = []
     dur = durations(raw)
+    nprod = {}   # 来院（scheduleId）ごとの施術（商品のあるタスク）の数。1つだけ＝単品（OKR）
+    for r in raw:
+        if r.get('productTitle'):
+            nprod[r.get('scheduleId')] = nprod.get(r.get('scheduleId'), 0) + 1
     for r in raw:
         t = jdt(r['completedDateTimeUtc'])
         if not in_range(t, d0, d1):
@@ -164,7 +169,9 @@ def t_rows(raw, d0, d1):
                      [None, join(r.get('productCategoryNames')), r.get('productTitle') or None,
                       join(r.get('assigneeNames')), join(r.get('counselorNames')),
                       dur.get(r['procedureTaskId']) if r.get('productTitle') else None,
-                      std_menu(r.get('title')) if r.get('productTitle') else None]))
+                      std_menu(r.get('title')) if r.get('productTitle') else None,
+                      (1 if nprod.get(r.get('scheduleId')) == 1 else 0) if r.get('productTitle') else None,
+                      t.strftime('%H:%M') if r.get('productTitle') else None]))
     recs.sort(key=lambda x: (x[0], x[1], x[2], x[3], x[4], x[5]))
     out, last = [], ()
     for perf, day, p, proc, couns, _, leaf in recs:

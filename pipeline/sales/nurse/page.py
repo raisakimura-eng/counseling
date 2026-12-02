@@ -109,6 +109,8 @@ class Calc:
             g, cat, item, tanto, couns = r[:5]
             dur = r[5] if len(r) > 5 and isinstance(r[5], (int, float)) and not isinstance(r[5], bool) else None
             std = (r[6] if len(r) > 6 else None) or None
+            one = len(r) > 7 and r[7] == 1
+            hm = (r[8] if len(r) > 8 else None) or ''
             if isinstance(g, str) and '->' in g:
                 path = [s.strip() for s in g.split('->')[1:]]
                 continue
@@ -119,7 +121,7 @@ class Calc:
                 continue
             leaves.append(dict(perf=[x for x in map(self.canon, (path[di - 1] or '').split(',')) if x],
                                date=dstr(path[di]), pt=norm(path[di + 1] if di + 1 < len(path) else None),
-                               cat=cat, item=item, tanto=self.canon(tanto), dur=dur, std=std))
+                               cat=cat, item=item, tanto=self.canon(tanto), dur=dur, std=std, one=one, hm=hm))
         proc = [l for l in leaves if l['item'] is not None]
         dates = sorted({l['date'] for l in proc if l['date']})
         is_m = bool(day) and len(day) == 7   # 'YYYY-MM' = 月の表示
@@ -155,6 +157,10 @@ class Calc:
         std_recs = [dict(ns=[p for p in l['perf'] if p in roster], d=l['date'], s=l['std'], v=l['dur']) for l in proc
                     if l['std'] and l['dur'] is not None and S.get(l['std']) is not None]
         std_recs = [x for x in std_recs if x['ns']]
+        okr_recs = [dict(ns=[p for p in l['perf'] if p in roster], d=l['date'],
+                         s=l['std'] if l['std'] and S.get(l['std']) is not None else None, v=l['dur'], hm=l['hm'])
+                    for l in proc if l['one']]
+        okr_recs = [x for x in okr_recs if x['ns']]
         for l in proc:
             if l['tanto'] and l['tanto'] not in l['perf'] and any(map(self.is_doctor, l['perf'])) and l['tanto'] in roster:
                 roster[l['tanto']]['assist'] += 1
@@ -210,7 +216,7 @@ class Calc:
                 resp[k]['text'] = val
         resp_list = [x for x in resp.values() if x.get('score') is not None or x.get('text')]
         return dict(proc=proc, dates=dates, roster=roster, resp=resp_list, shine=shine, p0=p0, p1=p1, day=day,
-                    isM=is_m, ndays=len(sel) if is_m else None, menuDur=menu_dur, stdRecs=std_recs, std=S,
+                    isM=is_m, ndays=len(sel) if is_m else None, menuDur=menu_dur, stdRecs=std_recs, okrRecs=okr_recs, std=S,
                     est_unassigned=est_unassigned, pDates={v['d'] for v in visits.values()},
                     sDates={dstr(r[0]) for r in D['S']})
 
@@ -446,6 +452,7 @@ def views(html_or_embed, cfg):
             rows = calc.board(C, mode)
             t = calc.tiles(C, rows, call)
             t['std'] = std_view(C, call, [r for r in rows if r['inTreat']])
+            t['okr'] = okr_view(C, call, [r for r in rows if r['inTreat']])
             out[(day or 'ALL', mode)] = (t, {r['name']: r for r in rows})
     return out
 
@@ -568,3 +575,154 @@ def std_view(C, call, treat, selected=None):
         menu[m] = [f'{S[m]}分', str(st['n']), f"{math.floor(st['v'] / 60 + 0.5)}分", _sd(st['diff']), _pct(st['rate'])] + \
             [wcell(std_stat([x for x in am if _wk(x['d']) == w], S)) for w in weeks]
     return dict(tiles=tiles, nurse=nurse, menu=menu)
+
+
+# OKR（2026-12-02、オーナーの依頼）: 「OKR」のタブ。単品の施術（その来院の施術が1つだけ）で、標準時間を100%とし、
+# 超えた分をマイナスに換算した率（換算率）の平均＝定着率。2分未満（入力のまとめ押し）・時間を計算できない・標準時間の
+# 無い施術は除く。看護師別（週ごと＝全期間）、施術×看護師、大きな超過（換算率80%未満）。T の明細の8列目＝単品、9列目＝完了時刻。
+OKR_MIN_SEC, OKR_BIG = 120, 0.8
+OKR_HTML = r"""  <section class="panel" id="tabOkr" data-tab="okr" hidden>
+    <div class="sec-head"><h2>OKR：施術時間の定着</h2><p>単品の施術で、標準時間を100%とし超えた分をマイナスに換算した率の平均。期間は上のボタンと共通（12月からは「12月」）</p></div>
+    <div class="tiles" id="okrTiles" style="margin-bottom:16px"></div>
+    <h3 style="font-size:14px;margin:8px 0">看護師別（週ごとの列は全期間、月曜はじまり、3件未満は「–」）</h3>
+    <div class="scroll" id="okrNurse"></div>
+    <h3 style="font-size:14px;margin:18px 0 8px">施術 × 看護師（3件以下は実績の分、4件以上は件数）</h3>
+    <div class="scroll" id="okrMatrix"></div>
+    <h3 style="font-size:14px;margin:18px 0 8px">大きな超過（換算率80%未満、低い順に30件まで）</h3>
+    <div class="scroll" id="okrOver"></div>
+    <p class="sub" style="margin:10px 0 0">単品＝その来院で施術が1つだけ（ドクター診察などの商品の無いタスクは数えない）。施術時間（目安）＝施術者の割当（同じ来院で前のタスクがあればその完了）から完了まで。換算率＝標準以内は100%、超えたら 100% −（実績 − 標準）÷ 標準。2分未満（入力のまとめ押し）・時間を計算できない・標準時間の無い施術は除外。標準時間はオーナー提供の施術目安時間。入力の遅れも含むので、大きな超過は現場で確認する。</p>
+  </section>
+"""
+OKR_FN = r"""// OKR: 施術時間の定着（単品の施術。標準＝100%、超えた分はマイナス）
+const okrOk=x=>x.s&&x.v!=null&&x.v>=120;
+const okrScore=(x,S)=>x.v<=S[x.s]*60?1:1-(x.v-S[x.s]*60)/(S[x.s]*60);
+function okrStat(recs,S){ const ok=recs.filter(okrOk); if(!ok.length) return null; let t=0; for(const x of ok) t+=okrScore(x,S); return {n:ok.length, score:t/ok.length, within:ok.filter(x=>x.v<=S[x.s]*60).length}; }
+function okrTables(rows){
+  const S=C.std||{}, recs=C.okrRecs||[], all=CALL.okrRecs||[];
+  if(!Object.keys(S).length){ ['okrTiles','okrMatrix','okrOver'].forEach(id=>$(id).innerHTML=''); $('okrNurse').innerHTML='<p class="sub">標準時間のデータがありません（Excel 読み込みでは出ません）</p>'; return; }
+  const m1=v=>(v/60).toFixed(1), tile=([k,v,s])=>`<div class="tile"><span class="k">${k}</span><span class="v num">${v}</span><span class="s">${esc(s)}</span></div>`;
+  const sc=v=>`background:color-mix(in srgb, var(--good) ${Math.round(Math.max(0,v)*60)}%, var(--surface-2));color:${v>0.6?'var(--surface)':'var(--fg)'}`;
+  const tot=okrStat(recs,S), ok=recs.filter(okrOk), big=ok.filter(x=>okrScore(x,S)<0.8);
+  const short=recs.filter(x=>x.v!=null&&x.v<120).length, nodur=recs.filter(x=>x.v==null).length, nostd=recs.filter(x=>x.v!=null&&x.v>=120&&!x.s).length;
+  $('okrTiles').innerHTML=[['定着率（換算率の平均）',tot?pct(tot.score):'–','標準時間＝100%、超えた分をマイナスに換算'],
+    ['標準時間以内',tot?`${tot.within}/${tot.n}件`:'–',tot?`割合 ${pct(tot.within/tot.n)}`:''],
+    ['対象件数',tot?tot.n:0,`単品 ${recs.length}件から 2分未満 ${short}・計算不可 ${nodur}・標準なし ${nostd} を除く`],
+    ['大きな超過',big.length+'件','換算率 80%未満']].map(tile).join('');
+  const weeks=[...new Set(all.map(x=>wk(x.d)))].sort();
+  const wcell=st=>!st?'<td></td>':st.n<3?`<td class="num sub" title="n=${st.n}">–</td>`:`<td class="num" title="n=${st.n}" style="${sc(st.score)}">${pct(st.score)}</td>`;
+  const ns=[...rows].sort((a,b)=>b.cnt-a.cnt).map(r=>r.name);
+  const nrow=(label,mine,mineAll,cls)=>{ const st=okrStat(mine,S); const bg=mine.filter(okrOk).filter(x=>okrScore(x,S)<0.8).length;
+    return `<tr class="${cls}"><td class="name">${esc(label)}</td><td class="num">${mine.length}</td><td class="num">${st?st.n:0}</td><td class="num"><b>${st?pct(st.score):'–'}</b></td><td class="num">${st?st.within+'件':'–'}</td><td class="num">${bg||'–'}</td>${weeks.map(w=>wcell(okrStat(mineAll.filter(x=>wk(x.d)===w),S))).join('')}</tr>`; };
+  $('okrNurse').innerHTML=`<table class="heat"><thead><tr><th>看護師</th><th>単品</th><th>対象</th><th>定着率</th><th>標準以内</th><th>大きな超過</th>${weeks.map(w=>`<th>${md(w)}〜</th>`).join('')}</tr></thead><tbody>${
+    nrow('全体',recs,all,'')+ns.map(n=>nrow(n,recs.filter(x=>x.ns.includes(n)),all.filter(x=>x.ns.includes(n)),selected===n?'sel':'')).join('')}</tbody></table>`;
+  const cnt={}; ok.forEach(x=>cnt[x.s]=(cnt[x.s]||0)+1);
+  const menus=Object.keys(cnt).sort((a,b)=>cnt[b]-cnt[a]||(a<b?-1:a>b?1:0));
+  const mn=ns.filter(n=>ok.some(x=>x.ns.includes(n)));
+  $('okrMatrix').innerHTML=menus.length?`<table class="heat"><thead><tr><th>施術（標準）</th><th>全体</th>${mn.map(n=>`<th>${esc(n)}</th>`).join('')}</tr></thead><tbody>${
+    menus.map(m=>{ const cell=xs=>{ const st=okrStat(xs,S); if(!st) return '<td></td>'; const t=xs.length<=3?`${pct(st.score)}（${xs.map(x=>m1(x.v)).join('・')}）`:`${pct(st.score)} n=${xs.length}`; return `<td class="num" style="${sc(st.score)}">${t}</td>`; };
+      const mine=ok.filter(x=>x.s===m); return `<tr><td class="name">${esc(m)}（${S[m]}分）</td>${cell(mine)}${mn.map(n=>cell(mine.filter(x=>x.ns.includes(n)))).join('')}</tr>`; }).join('')}</tbody></table>`
+    :'<p class="sub">この期間は対象の施術がありません</p>';
+  const bl=[...big].sort((a,b)=>okrScore(a,S)-okrScore(b,S)||(a.d<b.d?-1:a.d>b.d?1:0)||(a.hm<b.hm?-1:a.hm>b.hm?1:0)).slice(0,30);
+  $('okrOver').innerHTML=bl.length?`<table class="heat"><thead><tr><th>日付</th><th>完了</th><th>看護師</th><th>施術</th><th>標準</th><th>実績</th><th>換算率</th></tr></thead><tbody>${
+    bl.map(x=>`<tr><td>${md(x.d)}</td><td class="num">${x.hm}</td><td class="name">${esc(x.ns.join('・'))}</td><td>${esc(x.s)}</td><td class="num">${S[x.s]}分</td><td class="num">${m1(x.v)}分</td><td class="num" style="${sc(okrScore(x,S))}"><b>${pct(okrScore(x,S))}</b></td></tr>`).join('')}</tbody></table>`
+    :'<p class="sub">この期間は大きな超過がありません</p>';
+}
+"""
+OKR_JS = [
+    ("    const [g,cat,item,tanto,couns,dur,std]=r;", "    const [g,cat,item,tanto,couns,dur,std,one,hm]=r;"),
+    ("dur:typeof dur==='number'?dur:null, std:std||null});", "dur:typeof dur==='number'?dur:null, std:std||null, one:one===1, hm:hm||''});"),
+    (".filter(x=>x.ns.length);\n  for(const l of proc){ if(l.tanto ",
+     ".filter(x=>x.ns.length);\n"
+     "  const okrRecs=proc.filter(l=>l.one).map(l=>({ns:l.perf.filter(p=>roster.has(p)),d:l.date,"
+     "s:l.std&&(D.std||{})[l.std]!=null?l.std:null,v:l.dur,hm:l.hm})).filter(x=>x.ns.length);\n"
+     "  for(const l of proc){ if(l.tanto "),
+    ("menuDur,stdRecs,std:D.std||{}};", "menuDur,stdRecs,okrRecs,std:D.std||{}};"),
+    ("  stdTables(treat);\n", "  stdTables(treat);\n  okrTables(treat);\n"),
+    ("// 標準時間の定着: 施術時間（目安）≦ 標準時間", OKR_FN + "// 標準時間の定着: 施術時間（目安）≦ 標準時間"),
+    ('  <section class="panel" id="tabStd" data-tab="dur" hidden>\n', OKR_HTML + '  <section class="panel" id="tabStd" data-tab="dur" hidden>\n'),
+    ('施術時間（目安）</button></div>',
+     '施術時間（目安）</button><button type="button" role="tab" data-t="okr" aria-selected="false" aria-pressed="false">OKR</button></div>'),
+    ("s.hidden=(t==='dur')!==(s.id==='tabDur'||s.dataset.tab==='dur'));",
+     "s.hidden=(s.dataset.tab||(s.id==='tabDur'?'dur':'board'))!==t);"),
+]
+OKR_MARK = 'function okrTables('
+
+
+def migrate_okr(html):
+    """公開中のページに「OKR」のタブを足す（済んでいれば何もしない）。migrate_std のあとにかける。"""
+    if OKR_MARK in html:
+        return html
+    for old, new in OKR_JS:
+        if html.count(old) != 1:
+            raise SystemExit(f'STOP: the page is not what migrate_okr expects: {old[:60]!r}')
+        html = html.replace(old, new)
+    return html
+
+
+def to_fixed1(v):
+    """JS の toFixed(1) と同じ丸め（2進数の値そのままで四捨五入）。"""
+    return str(decimal.Decimal(v).quantize(decimal.Decimal('0.1'), decimal.ROUND_HALF_UP))
+
+
+def _okr_ok(x):
+    return bool(x['s']) and x['v'] is not None and x['v'] >= OKR_MIN_SEC
+
+
+def _okr_score(x, S):
+    s = S[x['s']] * 60
+    return 1 if x['v'] <= s else 1 - (x['v'] - s) / s
+
+
+def okr_stat(recs, S):
+    ok = [x for x in recs if _okr_ok(x)]
+    if not ok:
+        return None
+    t = 0
+    for x in ok:
+        t += _okr_score(x, S)
+    return dict(n=len(ok), score=t / len(ok), within=sum(1 for x in ok if x['v'] <= S[x['s']] * 60))
+
+
+def okr_view(C, call, treat):
+    """JS の okrTables() の画面の文字（タイル・看護師別・施術×看護師・大きな超過）。"""
+    S, recs, allr = C.get('std') or {}, C.get('okrRecs') or [], call.get('okrRecs') or []
+    if not S:
+        return dict(tiles=[], nurse={}, matrix={}, over=[])
+    tot = okr_stat(recs, S)
+    ok = [x for x in recs if _okr_ok(x)]
+    big = [x for x in ok if _okr_score(x, S) < OKR_BIG]
+    tiles = [_pct(tot['score']) if tot else '–', f"{tot['within']}/{tot['n']}件" if tot else '–', str(tot['n'] if tot else 0), f'{len(big)}件']
+    weeks = sorted({_wk(x['d']) for x in allr})
+
+    def wcell(st):
+        return '' if not st else '–' if st['n'] < 3 else _pct(st['score'])
+
+    def nrow(mine, mine_all):
+        st = okr_stat(mine, S)
+        bg = sum(1 for x in mine if _okr_ok(x) and _okr_score(x, S) < OKR_BIG)
+        return [str(len(mine)), str(st['n'] if st else 0), _pct(st['score']) if st else '–', f"{st['within']}件" if st else '–',
+                str(bg) if bg else '–'] + [wcell(okr_stat([x for x in mine_all if _wk(x['d']) == w], S)) for w in weeks]
+    names = [r['name'] for r in sorted(treat, key=lambda r: -r['cnt'])]
+    nurse = {'全体': nrow(recs, allr)}
+    for n in names:
+        nurse[n] = nrow([x for x in recs if n in x['ns']], [x for x in allr if n in x['ns']])
+    cnt = {}
+    for x in ok:
+        cnt[x['s']] = cnt.get(x['s'], 0) + 1
+    mn = [n for n in names if any(n in x['ns'] for x in ok)]
+
+    def cell(xs):
+        st = okr_stat(xs, S)
+        if not st:
+            return ''
+        if len(xs) <= 3:
+            return f"{_pct(st['score'])}（{'・'.join(to_fixed1(x['v'] / 60) for x in xs)}）"
+        return f"{_pct(st['score'])} n={len(xs)}"
+    matrix = {}
+    for m in sorted(cnt, key=lambda k: (-cnt[k], k)):
+        mine = [x for x in ok if x['s'] == m]
+        matrix[f'{m}（{S[m]}分）'] = [cell(mine)] + [cell([x for x in mine if n in x['ns']]) for n in mn]
+    bl = sorted(big, key=lambda x: (_okr_score(x, S), x['d'], x['hm']))[:30]
+    over = [[f"{int(x['d'][5:7])}/{int(x['d'][8:10])}", x['hm'], '・'.join(x['ns']), x['s'], f"{S[x['s']]}分",
+             f"{to_fixed1(x['v'] / 60)}分", _pct(_okr_score(x, S))] for x in bl]
+    return dict(tiles=tiles, nurse=nurse, matrix=matrix, over=over)

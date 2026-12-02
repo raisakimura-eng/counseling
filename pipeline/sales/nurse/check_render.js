@@ -47,6 +47,13 @@ async function screen(page) {
       }));
       return { tiles: [...document.querySelectorAll('#stdTiles .tile .v')].map(e => e.textContent.trim()), nurse: tbl('stdNurse'), menu: tbl('stdMenu') };
     })(),
+    // OKR: タイル・看護師別・施術×看護師（行の見出し → マス）・大きな超過（行の並び）
+    okr: (() => {
+      const cells = tr => [...tr.querySelectorAll('td')].map(c => c.textContent.replace(/\s+/g, ' ').trim());
+      const tbl = id => Object.fromEntries([...document.querySelectorAll(`#${id} tbody tr`)].map(tr => { const c = cells(tr); return [c[0], c.slice(1)]; }));
+      return { tiles: [...document.querySelectorAll('#okrTiles .tile .v')].map(e => e.textContent.trim()), nurse: tbl('okrNurse'),
+        matrix: tbl('okrMatrix'), over: [...document.querySelectorAll('#okrOver tbody tr')].map(cells) };
+    })(),
     comments: +(document.getElementById('vocSub').textContent.match(/^(\d+)件/) || [0, -1])[1],
   }));
 }
@@ -68,6 +75,8 @@ function diff(where, got, exp, errs) {
   }
   if (exp.std) for (const k of ['tiles', 'nurse', 'menu']) if (JSON.stringify(got.std[k]) !== JSON.stringify(exp.std[k]))
     errs.push(`${where}: 標準時間 ${k} ${JSON.stringify(got.std[k]).slice(0, 300)} != expected ${JSON.stringify(exp.std[k]).slice(0, 300)}`);
+  if (exp.okr) for (const k of ['tiles', 'nurse', 'matrix', 'over']) if (JSON.stringify(got.okr[k]) !== JSON.stringify(exp.okr[k]))
+    errs.push(`${where}: OKR ${k} ${JSON.stringify(got.okr[k]).slice(0, 300)} != expected ${JSON.stringify(exp.okr[k]).slice(0, 300)}`);
   if (got.comments !== exp.comments) errs.push(`${where}: VOC comments ${got.comments} != expected ${exp.comments}`);
 }
 
@@ -154,6 +163,11 @@ function diff(where, got, exp, errs) {
       await scan(page, `tab dur ${d}`, errs);
     }
     await page.click('#dayBar button[data-d=""]');
+    // OKR のタブ: OKR だけが出て、ほかが隠れる
+    await page.click('#tabBar button[data-t="okr"]');
+    if (await page.evaluate(() => document.getElementById('tabOkr').hidden || !document.getElementById('tabDur').hidden ||
+        !document.getElementById('board').closest('section').hidden || !document.querySelectorAll('#okrNurse tbody tr').length)) errs.push('OKR タブの表示が正しくない');
+    await scan(page, 'tab okr', errs);
     await page.click('#tabBar button[data-t="board"]');
     if (await page.evaluate(() => !document.getElementById('tabDur').hidden || document.getElementById('board').closest('section').hidden))
       errs.push('スコアボードのタブに戻らない');
