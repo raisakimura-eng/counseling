@@ -586,6 +586,8 @@ OKR_HTML = r"""  <section class="panel" id="tabOkr" data-tab="okr" hidden>
     <div class="sec-head"><h2>OKR：施術時間の定着</h2><p>単品の施術で、標準時間を100%とし超えた分をマイナスに換算した率の平均。期間は上のボタンと共通（12月からは「12月」）</p></div>
     <div class="tiles" id="okrTiles"></div>
     <div class="legend" style="margin:10px 0 4px"><span class="chip good">95%以上</span><span class="chip warn">80〜95%</span><span class="chip crit">80%未満（大きな超過）</span></div>
+    <h3 class="okr-h">週ごとの定着率<span class="sub">　全期間（月曜はじまり）。3件未満の週は線を切る。破線は 95% と 80%</span></h3>
+    <div id="okrChart"></div>
     <h3 class="okr-h">看護師別<span class="sub">　週ごとの列は全期間（月曜はじまり、3件未満は「–」）</span></h3>
     <div class="scroll" id="okrNurse"></div>
     <h3 class="okr-h">施術 × 看護師<span class="sub">　3件以下は実績の分、4件以上は件数</span></h3>
@@ -600,6 +602,39 @@ const okrOk=x=>x.s&&x.v!=null&&x.v>=120;
 const okrScore=(x,S)=>x.v<=S[x.s]*60?1:1-(x.v-S[x.s]*60)/(S[x.s]*60);
 const okrBand=v=>v>=0.95?'good':v>=0.8?'warn':'crit';
 function okrStat(recs,S){ const ok=recs.filter(okrOk); if(!ok.length) return null; let t=0; for(const x of ok) t+=okrScore(x,S); return {n:ok.length, score:t/ok.length, within:ok.filter(x=>x.v<=S[x.s]*60).length}; }
+// 週ごとの定着率の折れ線（全体＝青、看護師を選ぶと橙で重ねる）。3件未満の週は線を切る。破線は 95% と 80%
+function okrChart(all,weeks,S){
+  const W=760,H=250,m={l:44,r:110,t:14,b:30}, C1='#2F6DA3', C2='#D9622B';
+  const ser=[{k:'全体',recs:all,col:C1}];
+  if(selected&&all.some(x=>x.ns.includes(selected))) ser.push({k:selected,recs:all.filter(x=>x.ns.includes(selected)),col:C2});
+  ser.forEach(s=>s.pts=weeks.map(w=>{ const st=okrStat(s.recs.filter(x=>wk(x.d)===w),S); return {w,v:st&&st.n>=3?st.score:null,n:st?st.n:0}; }));
+  const vals=ser.flatMap(s=>s.pts.filter(p=>p.v!=null).map(p=>p.v));
+  if(!vals.length){ $('okrChart').innerHTML='<p class="sub">週ごとの定着率を出せる施術がまだありません</p>'; return; }
+  const lo=Math.min(0.5,Math.floor(Math.min(...vals)*10)/10), hi=1, n=weeks.length;
+  const x=i=>m.l+(n<2?(W-m.l-m.r)/2:i*(W-m.l-m.r)/(n-1)), y=v=>m.t+(hi-v)/(hi-lo)*(H-m.t-m.b), cw=n<2?60:(W-m.l-m.r)/(n-1);
+  let g='';
+  for(let k=Math.round(lo*10);k<=10;k++){ const v=k/10, yy=y(v).toFixed(1); g+=`<line x1="${m.l}" x2="${W-m.r}" y1="${yy}" y2="${yy}" stroke="var(--line-2)"/><text x="${m.l-6}" y="${+yy+4}" text-anchor="end">${k*10}%</text>`; }
+  [0.95,0.8].forEach(v=>{ const yy=y(v).toFixed(1); g+=`<line x1="${m.l}" x2="${W-m.r}" y1="${yy}" y2="${yy}" stroke="var(--fg-3)" stroke-dasharray="4 4"/><text x="${m.l+4}" y="${+yy-4}" style="font-size:10px">${Math.round(v*100)}%</text>`; });
+  const step=Math.max(1,Math.ceil(n/8));
+  weeks.forEach((w,i)=>{ if((n-1-i)%step===0) g+=`<text x="${x(i).toFixed(1)}" y="${H-m.b+18}" text-anchor="middle">${md(w)}〜</text>`; });
+  let lastY=null;
+  for(const s of ser){ let d='',pen=false; s.pts.forEach((p,i)=>{ if(p.v==null){pen=false;return;} d+=(pen?'L':'M')+x(i).toFixed(1)+' '+y(p.v).toFixed(1); pen=true; });
+    g+=`<path d="${d}" fill="none" stroke="${s.col}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+    s.pts.forEach((p,i)=>{ if(p.v!=null) g+=`<circle class="okr-pt" data-s="${esc(s.k)}" data-w="${p.w}" data-p="${pct(p.v)}" cx="${x(i).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="4" fill="${s.col}" stroke="var(--surface)" stroke-width="2"/>`; });
+    const li=s.pts.map(p=>p.v!=null).lastIndexOf(true);
+    if(li>=0){ let ly=y(s.pts[li].v)+4; if(lastY!=null&&Math.abs(ly-lastY)<14) ly=lastY+(ly>=lastY?14:-14); lastY=ly;
+      g+=`<text x="${(x(li)+8).toFixed(1)}" y="${ly.toFixed(1)}" style="fill:var(--fg);font-size:11.5px">${esc(s.k)} ${pct(s.pts[li].v)}</text>`; } }
+  g+=`<line id="okrX" x1="0" x2="0" y1="${m.t}" y2="${H-m.b}" stroke="var(--fg-3)" visibility="hidden"/>`;
+  weeks.forEach((w,i)=>{ g+=`<rect class="okr-hit" data-i="${i}" x="${(x(i)-cw/2).toFixed(1)}" y="${m.t}" width="${cw.toFixed(1)}" height="${H-m.t-m.b}" fill="transparent"/>`; });
+  const lg=ser.length>1?`<div class="legend" style="margin:0 0 6px">${ser.map(s=>`<span><i class="sw" style="background:${s.col}"></i>${esc(s.k)}</span>`).join('')}</div>`
+    :'<p class="sub" style="margin:0 0 6px">看護師別の表で行を選ぶと、その看護師の線を重ねて表示</p>';
+  $('okrChart').innerHTML=lg+`<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block" role="img" aria-label="週ごとの定着率の推移">${g}</svg>`;
+  const X=$('okrChart').querySelector('#okrX');
+  $('okrChart').querySelectorAll('.okr-hit').forEach(r=>{ const i=+r.dataset.i;
+    r.onmousemove=e=>{ X.setAttribute('x1',x(i)); X.setAttribute('x2',x(i)); X.setAttribute('visibility','visible');
+      tip(e,`<b>${md(weeks[i])}〜 の週</b><br>`+ser.map(s=>{const p=s.pts[i]; return `${esc(s.k)}：${p.v!=null?pct(p.v):'–'}（${p.n}件）`;}).join('<br>')); };
+    r.onmouseleave=()=>{ X.setAttribute('visibility','hidden'); $('tip').hidden=true; }; });
+}
 function okrTables(rows){
   const S=C.std||{}, recs=C.okrRecs||[], all=CALL.okrRecs||[];
   if(!Object.keys(S).length){ ['okrTiles','okrMatrix','okrOver'].forEach(id=>$(id).innerHTML=''); $('okrNurse').innerHTML='<p class="sub">標準時間のデータがありません（Excel 読み込みでは出ません）</p>'; return; }
@@ -612,13 +647,16 @@ function okrTables(rows){
     ['大きな超過',big.length+'件','換算率 80%未満',big.length?'crit':'']]
     .map(([k,v,s,b])=>`<div class="tile"><span class="k">${k}</span><span class="v num"${b?` style="color:var(--${b})"`:''}>${v}</span><span class="s">${esc(s)}</span></div>`).join('');
   const weeks=[...new Set(all.map(x=>wk(x.d)))].sort();
+  okrChart(all,weeks,S);
   const wcell=st=>!st?'<td class="wk"></td>':st.n<3?`<td class="wk sub" title="n=${st.n}">–</td>`:`<td class="wk" title="n=${st.n}">${chip(st.score,pct(st.score))}</td>`;
   const ns=[...rows].sort((a,b)=>b.cnt-a.cnt).map(r=>r.name);
   const per=ns.map(n=>({n,mine:recs.filter(x=>x.ns.includes(n))})).filter(o=>o.mine.length).sort((a,b)=>b.mine.filter(okrOk).length-a.mine.filter(okrOk).length);
   const nrow=(label,mine,mineAll,cls)=>{ const st=okrStat(mine,S); const bg=mine.filter(okrOk).filter(x=>okrScore(x,S)<0.8).length;
-    return `<tr class="${cls}"><td class="name">${esc(label)}</td><td class="num">${mine.length}</td><td class="num">${st?st.n:0}</td><td class="num">${st?chip(st.score,`<b>${pct(st.score)}</b>`):'–'}</td><td class="num">${st?st.within+'件':'–'}</td><td class="num">${bg?`<span style="color:var(--crit);font-weight:700">${bg}</span>`:'–'}</td>${weeks.map(w=>wcell(okrStat(mineAll.filter(x=>wk(x.d)===w),S))).join('')}</tr>`; };
+    return `<tr class="${cls}"${cls==='total'?'':` data-n="${esc(label)}" tabindex="0"`}><td class="name">${esc(label)}</td><td class="num">${mine.length}</td><td class="num">${st?st.n:0}</td><td class="num">${st?chip(st.score,`<b>${pct(st.score)}</b>`):'–'}</td><td class="num">${st?st.within+'件':'–'}</td><td class="num">${bg?`<span style="color:var(--crit);font-weight:700">${bg}</span>`:'–'}</td>${weeks.map(w=>wcell(okrStat(mineAll.filter(x=>wk(x.d)===w),S))).join('')}</tr>`; };
   $('okrNurse').innerHTML=`<table class="okr"><thead><tr><th>看護師</th><th class="r">単品</th><th class="r">対象</th><th class="r">定着率</th><th class="r">標準以内</th><th class="r">大きな超過</th>${weeks.map(w=>`<th class="wk">${md(w)}〜</th>`).join('')}</tr></thead><tbody>${
     nrow('全体',recs,all,'total')+per.map(o=>nrow(o.n,o.mine,all.filter(x=>x.ns.includes(o.n)),selected===o.n?'sel':'')).join('')}</tbody></table>`;
+  $('okrNurse').querySelectorAll('tr[data-n]').forEach(tr=>{ const f=()=>{ selected=selected===tr.dataset.n?null:tr.dataset.n; render(); };
+    tr.onclick=f; tr.onkeydown=e=>{ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); f(); } }; });
   const cnt={}; ok.forEach(x=>cnt[x.s]=(cnt[x.s]||0)+1);
   const menus=Object.keys(cnt).sort((a,b)=>cnt[b]-cnt[a]||(a<b?-1:a>b?1:0));
   const mn=per.filter(o=>o.mine.some(okrOk)).map(o=>o.n);
@@ -636,7 +674,7 @@ function okrTables(rows){
 OKR_CSS = ('.okr-h{font-size:14px;margin:22px 0 8px;font-weight:700}.okr-h .sub{font-weight:400}'
            'table.okr td,table.okr th{padding:7px 10px}table.okr th.r,table.okr td.num{text-align:right}'
            'table.okr th.wk,table.okr td.wk,table.okr th.mc,table.okr td.mc{text-align:center;padding:5px 4px}'
-           'table.okr tbody tr{cursor:default}table.okr tr.total td{background:var(--surface-2);font-weight:700}'
+           'table.okr tbody tr{cursor:default}table.okr tbody tr[data-n]{cursor:pointer}table.okr tr.total td{background:var(--surface-2);font-weight:700}'
            '.chip{display:inline-block;min-width:46px;padding:2px 8px;border-radius:3px;font-size:12px;line-height:1.6;white-space:nowrap}'
            '.chip .sub{color:inherit;opacity:.75}.chip.good{background:var(--good-bg);color:var(--good)}'
            '.chip.warn{background:var(--warn-bg);color:var(--warn)}.chip.crit{background:var(--crit-bg);color:var(--crit)}'
@@ -742,4 +780,9 @@ def okr_view(C, call, treat):
     bl = sorted(big, key=lambda x: (_okr_score(x, S), x['d'], x['hm']))[:30]
     over = [[f"{int(x['d'][5:7])}/{int(x['d'][8:10])}", x['hm'], '・'.join(x['ns']), x['s'], f"{S[x['s']]}分",
              f"{to_fixed1(x['v'] / 60)}分", _pct(_okr_score(x, S))] for x in bl]
-    return dict(tiles=tiles, nurse=nurse, matrix=matrix, over=over)
+    chart = []
+    for w in weeks:
+        st = okr_stat([x for x in allr if _wk(x['d']) == w], S)
+        if st and st['n'] >= 3:
+            chart.append([w, _pct(st['score'])])
+    return dict(tiles=tiles, nurse=nurse, matrix=matrix, over=over, chart=chart)

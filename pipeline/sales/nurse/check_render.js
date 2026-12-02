@@ -52,7 +52,8 @@ async function screen(page) {
       const cells = tr => [...tr.querySelectorAll('td')].map(c => c.textContent.replace(/\s+/g, ' ').trim());
       const tbl = id => Object.fromEntries([...document.querySelectorAll(`#${id} tbody tr`)].map(tr => { const c = cells(tr); return [c[0], c.slice(1)]; }));
       return { tiles: [...document.querySelectorAll('#okrTiles .tile .v')].map(e => e.textContent.trim()), nurse: tbl('okrNurse'),
-        matrix: tbl('okrMatrix'), over: [...document.querySelectorAll('#okrOver tbody tr')].map(cells) };
+        matrix: tbl('okrMatrix'), over: [...document.querySelectorAll('#okrOver tbody tr')].map(cells),
+        chart: [...document.querySelectorAll('#okrChart .okr-pt[data-s="全体"]')].map(c => [c.dataset.w, c.dataset.p]) };
     })(),
     comments: +(document.getElementById('vocSub').textContent.match(/^(\d+)件/) || [0, -1])[1],
   }));
@@ -75,7 +76,7 @@ function diff(where, got, exp, errs) {
   }
   if (exp.std) for (const k of ['tiles', 'nurse', 'menu']) if (JSON.stringify(got.std[k]) !== JSON.stringify(exp.std[k]))
     errs.push(`${where}: 標準時間 ${k} ${JSON.stringify(got.std[k]).slice(0, 300)} != expected ${JSON.stringify(exp.std[k]).slice(0, 300)}`);
-  if (exp.okr) for (const k of ['tiles', 'nurse', 'matrix', 'over']) if (JSON.stringify(got.okr[k]) !== JSON.stringify(exp.okr[k]))
+  if (exp.okr) for (const k of ['tiles', 'nurse', 'matrix', 'over', 'chart']) if (JSON.stringify(got.okr[k]) !== JSON.stringify(exp.okr[k]))
     errs.push(`${where}: OKR ${k} ${JSON.stringify(got.okr[k]).slice(0, 300)} != expected ${JSON.stringify(exp.okr[k]).slice(0, 300)}`);
   if (got.comments !== exp.comments) errs.push(`${where}: VOC comments ${got.comments} != expected ${exp.comments}`);
 }
@@ -168,6 +169,17 @@ function diff(where, got, exp, errs) {
     if (await page.evaluate(() => document.getElementById('tabOkr').hidden || !document.getElementById('tabDur').hidden ||
         !document.getElementById('board').closest('section').hidden || !document.querySelectorAll('#okrNurse tbody tr').length)) errs.push('OKR タブの表示が正しくない');
     await scan(page, 'tab okr', errs);
+    // 折れ線: 看護師の行を選ぶと線が2本になり、もう一度押すと1本に戻る。週の列にホバーするとツールチップ
+    const okrRows = await page.$$eval('#okrNurse tr[data-n]', r => r.map(x => x.dataset.n));
+    for (const n of okrRows.slice(0, 3)) {
+      await page.click(`#okrNurse tr[data-n="${n}"]`);
+      if (await page.evaluate(() => document.getElementById('tabOkr').hidden)) errs.push('OKR: 行を選ぶとタブが閉じた');
+      const sers = await page.$$eval('#okrChart .okr-pt', c => [...new Set(c.map(x => x.dataset.s))]);
+      await page.evaluate(() => { for (const r of document.querySelectorAll('#okrChart .okr-hit')) r.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 200, clientY: 200 })); });
+      await scan(page, `okr chart ${n} (${sers.join('/')})`, errs);
+      await page.click(`#okrNurse tr[data-n="${n}"]`);
+    }
+    if (await page.$$eval('#okrChart .okr-pt', c => new Set(c.map(x => x.dataset.s)).size) > 1) errs.push('OKR: 選択を解除しても線が残る');
     await page.click('#tabBar button[data-t="board"]');
     if (await page.evaluate(() => !document.getElementById('tabDur').hidden || document.getElementById('board').closest('section').hidden))
       errs.push('スコアボードのタブに戻らない');
