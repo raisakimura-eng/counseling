@@ -291,8 +291,32 @@ def day_record(raw, d, snap=None, morning=None, pay_based=True, fetched_hhmm=Non
     if pay_based:
         pb = pay_bridge(raw, d)
         rec['payC'] = pb['total']
+        if d >= config.MORNING_VISITORS_FROM:
+            rec['byT'] = by_type(raw, d)
         rec['payNote'] = pay_note(pb, prep, C)
     return rec
+
+
+def by_type(raw, d):
+    """再診・初診別の想定と実績 of a closed day (owner's request 2026-12-02). 想定 (m) = the 朝の予想 (Amorning) split by
+    初診/再診: the reservations booked before config.morning_cut(d) that came. 実績 (pay) = what that day's visitors of
+    the type paid that day (same rules as 決済ベース: prepaid purchases in, payments from prepaid out, cancellations and
+    refunds subtracted; same-day bookings included). other = 決済ベース − both (スタッフ・インフルエンサー, payments
+    without a visit that day, later refunds), so 再診 + 初診 + other = payC."""
+    x = Day(raw, d)
+    rows = [r for r in x.visited if reserved_at(r) is not None and reserved_at(r) < x.cut]
+    avg = _avg(resv(r) for r in x.plan)
+    owner = {}
+    for r in x.visited:
+        owner.setdefault(r['visitorId'], vtype(r))
+    pay = collections.Counter()
+    for t in raw.tx.get(d, []):
+        if t['paymentType'] != 'PREPAID_CARD' and t['status'] in ('APPROVED', 'CANCELED', 'SPENT') and t.get('visitorId') in owner:
+            pay[owner[t['visitorId']]] += money(t['cost']['totalAmount'])
+    out = {t: {'m': round(forecast([r for r in rows if vtype(r) == t], avg, d)), 'pay': pay[t],
+               'vis': sum(1 for v, ty in owner.items() if ty == t)} for t in TYPES}
+    out['other'] = pay_day(raw, d) - sum(pay.values())
+    return out
 
 
 def add_excluded(rec, amount, n, n_paid, step=None):

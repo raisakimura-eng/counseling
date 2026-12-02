@@ -426,3 +426,54 @@ def migrate_definitions(html):
             raise SystemExit(f'STOP: page changed; expected {n}× {old[:60]!r}, found {c}')
         head, tail = head.replace(old, new), tail.replace(old, new)
     return head + html[a:b] + tail
+
+
+# ---------------------------------------------------------------- stage 7: 再診・初診別の想定と実績 ----
+# Owner's request 2026-12-02. DAYS_*[i].byT = {'再診': {m, pay, vis}, '初診': {...}, 'other'} (aggregate.by_type).
+BYTYPE_FN = r"""  function typMonth(){
+    const el = document.getElementById('typMonth');
+    if (!el) return;
+    const rows = DAYS.filter(d => d.byT);
+    if (!rows.length) { el.innerHTML = ''; el.hidden = true; return; }
+    el.hidden = false;
+    const TT = ['再診', '初診'];
+    const tot = {}; TT.forEach(t => { tot[t] = {m: 0, pay: 0}; }); let oth = 0;
+    rows.forEach(d => { TT.forEach(t => { tot[t].m += d.byT[t].m; tot[t].pay += d.byT[t].pay; }); oth += d.byT.other; });
+    const cell = b => `<td>${yen(b.m)}円</td><td>${yen(b.pay)}円</td><td><b class="${b.pay >= b.m ? 'pos' : 'warn'}">${sgn(b.pay - b.m)}円</b>${b.m ? ` <span class="muted">${pct((b.pay - b.m) / b.m)}</span>` : ''}</td>`;
+    el.innerHTML = `<div class="panel-head" style="margin:22px 0 10px"><h3 style="font-size:14px">再診・初診別の想定と実績</h3><span class="muted">想定＝朝の予約のうち来院した方の予約金額、実績＝その日に来院した方の決済</span></div>
+      <div class="scroll"><table class="sum"><thead><tr><th scope="col">日付</th><th scope="col">再診 想定</th><th scope="col">再診 実績</th><th scope="col">再診 差</th><th scope="col">初診 想定</th><th scope="col">初診 実績</th><th scope="col">初診 差</th><th scope="col">その他の決済</th></tr></thead>
+      <tbody>${rows.map(d => `<tr><td class="name">${d.date}（${d.wd}）</td>${cell(d.byT['再診'])}${cell(d.byT['初診'])}<td class="muted">${yen(d.byT.other)}円</td></tr>`).join('')}</tbody>
+      <tfoot><tr><td class="name">合計</td>${cell(tot['再診'])}${cell(tot['初診'])}<td class="muted">${yen(oth)}円</td></tr></tfoot></table></div>
+      <p class="foot">実績は、その日に来院した方がその日に支払った決済です（当日予約の方を含む。プリペイドの購入を含み、プリペイドからの支払いは含みません）。その他の決済は、スタッフ・インフルエンサー、その日に来院のない方の決済、後日の取消・返金です。再診・初診・その他の合計が、その日の着地結果（実決済）です。</p>`;
+  }
+"""
+BYTYPE_DAY = r"""${d.byT ? `<div class="scroll" style="margin-top:12px"><table><thead><tr><th scope="col">区分</th><th scope="col">想定（朝の予約）</th><th scope="col">実績（実決済）</th><th scope="col">差</th></tr></thead><tbody>${['再診', '初診'].map(t => `<tr><td class="name">${t}</td><td>${yen(d.byT[t].m)}円</td><td>${yen(d.byT[t].pay)}円</td><td><b class="${d.byT[t].pay >= d.byT[t].m ? 'pos' : 'warn'}">${sgn(d.byT[t].pay - d.byT[t].m)}円</b>${d.byT[t].m ? ` <span class="muted">${pct((d.byT[t].pay - d.byT[t].m) / d.byT[t].m)}</span>` : ''}</td></tr>`).join('')}<tr><td class="name">その他</td><td>—</td><td>${yen(d.byT.other)}円</td><td>—</td></tr></tbody></table></div><p class="foot">実績はその日に来院した方の決済（当日予約の方を含む）。その他は、スタッフ・インフルエンサー、来院のない方の決済、後日の返金などです。</p>` : ''}"""
+JS_EDITS_7 = [
+    ("  // summary\n  function summary(){\n", "  // summary\n" + BYTYPE_FN + "  function summary(){\n    typMonth();\n", 1),
+    ("        <tbody>${typRows}</tbody>\n      </table></div>\n    </section>",
+     "        <tbody>${typRows}</tbody>\n      </table></div>\n      " + BYTYPE_DAY + "\n    </section>", 1),
+]
+HTML_EDITS_7 = [
+    ('    <tfoot id="sumFoot"></tfoot>\n  </table>\n  </div>\n',
+     '    <tfoot id="sumFoot"></tfoot>\n  </table>\n  </div>\n  <div class="ctime" id="typMonth" hidden></div>\n', 1),
+]
+
+
+def migrate_bytype(html):
+    """Stage 7 (idempotent): 再診・初診別の想定と実績 in the month table and the day detail."""
+    if 'function typMonth()' in html:
+        return html
+    a, b = script_bounds(html)
+    js = html[a:b]
+    for old, new, n in JS_EDITS_7:
+        c = js.count(old)
+        if c != n:
+            raise SystemExit(f'STOP: page code changed; expected {n}× {old[:60]!r}, found {c}')
+        js = js.replace(old, new)
+    head, tail = html[:a], html[b:]
+    for old, new, n in HTML_EDITS_7:
+        c = head.count(old)
+        if c != n:
+            raise SystemExit(f'STOP: page changed; expected {n}× {old[:60]!r}, found {c}')
+        head = head.replace(old, new)
+    return head + js + tail
