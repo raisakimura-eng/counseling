@@ -39,6 +39,22 @@ async function screen(page) {
       const td = [...tr.querySelectorAll('td')];
       return [td[0].textContent.trim(), Object.fromEntries(td.slice(1).map((c, i) => [hs[i + 1], c.innerText.replace(/\s+/g, ' ').trim()]).filter(x => x[1]))];
     })),
+    // 標準時間の定着: タイル・看護師別・メニュー別（行の見出し → マスの文字）
+    std: (() => {
+      const tbl = id => Object.fromEntries([...document.querySelectorAll(`#${id} tbody tr`)].map(tr => {
+        const td = [...tr.querySelectorAll('td')];
+        return [td[0].textContent.trim(), td.slice(1).map(c => c.textContent.replace(/\s+/g, ' ').trim())];
+      }));
+      return { tiles: [...document.querySelectorAll('#stdTiles .tile .v')].map(e => e.textContent.trim()), nurse: tbl('stdNurse'), menu: tbl('stdMenu') };
+    })(),
+    // OKR: タイル・看護師別・施術×看護師（行の見出し → マス）・大きな超過（行の並び）
+    okr: (() => {
+      const cells = tr => [...tr.querySelectorAll('td')].map(c => c.textContent.replace(/\s+/g, ' ').trim());
+      const tbl = id => Object.fromEntries([...document.querySelectorAll(`#${id} tbody tr`)].map(tr => { const c = cells(tr); return [c[0], c.slice(1)]; }));
+      return { tiles: [...document.querySelectorAll('#okrTiles .tile .v')].map(e => e.textContent.trim()), nurse: tbl('okrNurse'),
+        matrix: tbl('okrMatrix'), over: [...document.querySelectorAll('#okrOver tbody tr')].map(cells),
+        chart: [...document.querySelectorAll('#okrChart .okr-pt[data-s="全体"]')].map(c => [c.dataset.w, c.dataset.p]) };
+    })(),
     comments: +(document.getElementById('vocSub').textContent.match(/^(\d+)件/) || [0, -1])[1],
   }));
 }
@@ -58,6 +74,10 @@ function diff(where, got, exp, errs) {
       errs.push(`${where}: 施術別 ${m} ${JSON.stringify(got.menus[m])} != expected ${JSON.stringify(exp.menus[m])}`);
     if (JSON.stringify(Object.keys(got.menus)) !== JSON.stringify(Object.keys(exp.menus))) errs.push(`${where}: 施術別の並び ${Object.keys(got.menus)} != ${Object.keys(exp.menus)}`);
   }
+  if (exp.std) for (const k of ['tiles', 'nurse', 'menu']) if (JSON.stringify(got.std[k]) !== JSON.stringify(exp.std[k]))
+    errs.push(`${where}: 標準時間 ${k} ${JSON.stringify(got.std[k]).slice(0, 300)} != expected ${JSON.stringify(exp.std[k]).slice(0, 300)}`);
+  if (exp.okr) for (const k of ['tiles', 'nurse', 'matrix', 'over', 'chart']) if (JSON.stringify(got.okr[k]) !== JSON.stringify(exp.okr[k]))
+    errs.push(`${where}: OKR ${k} ${JSON.stringify(got.okr[k]).slice(0, 300)} != expected ${JSON.stringify(exp.okr[k]).slice(0, 300)}`);
   if (got.comments !== exp.comments) errs.push(`${where}: VOC comments ${got.comments} != expected ${exp.comments}`);
 }
 
@@ -135,6 +155,7 @@ function diff(where, got, exp, errs) {
     await page.click('#tabBar button[data-t="dur"]');
     const tabDur = await page.evaluate(() => ({ dur: !document.getElementById('tabDur').hidden && document.querySelectorAll('#mdur tbody tr').length,
       board: !document.getElementById('board').closest('section').hidden }));
+    if (await page.evaluate(() => document.getElementById('tabStd').hidden || !document.querySelectorAll('#stdNurse tbody tr').length)) errs.push('標準時間の定着が出ない');
     if (!tabDur.dur || tabDur.board) errs.push(`施術時間タブ: 表 ${tabDur.dur} / スコアボード表示 ${tabDur.board}`);
     await scan(page, 'tab dur', errs);
     for (const d of ['2026-11', ...days.filter(x => x && x.length === 10).slice(-1)]) {
@@ -143,6 +164,22 @@ function diff(where, got, exp, errs) {
       await scan(page, `tab dur ${d}`, errs);
     }
     await page.click('#dayBar button[data-d=""]');
+    // OKR のタブ: OKR だけが出て、ほかが隠れる
+    await page.click('#tabBar button[data-t="okr"]');
+    if (await page.evaluate(() => document.getElementById('tabOkr').hidden || !document.getElementById('tabDur').hidden ||
+        !document.getElementById('board').closest('section').hidden || !document.querySelectorAll('#okrNurse tbody tr').length)) errs.push('OKR タブの表示が正しくない');
+    await scan(page, 'tab okr', errs);
+    // 折れ線: 看護師の行を選ぶと線が2本になり、もう一度押すと1本に戻る。週の列にホバーするとツールチップ
+    const okrRows = await page.$$eval('#okrNurse tr[data-n]', r => r.map(x => x.dataset.n));
+    for (const n of okrRows.slice(0, 3)) {
+      await page.click(`#okrNurse tr[data-n="${n}"]`);
+      if (await page.evaluate(() => document.getElementById('tabOkr').hidden)) errs.push('OKR: 行を選ぶとタブが閉じた');
+      const sers = await page.$$eval('#okrChart .okr-pt', c => [...new Set(c.map(x => x.dataset.s))]);
+      await page.evaluate(() => { for (const r of document.querySelectorAll('#okrChart .okr-hit')) r.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 200, clientY: 200 })); });
+      await scan(page, `okr chart ${n} (${sers.join('/')})`, errs);
+      await page.click(`#okrNurse tr[data-n="${n}"]`);
+    }
+    if (await page.$$eval('#okrChart .okr-pt', c => new Set(c.map(x => x.dataset.s)).size) > 1) errs.push('OKR: 選択を解除しても線が残る');
     await page.click('#tabBar button[data-t="board"]');
     if (await page.evaluate(() => !document.getElementById('tabDur').hidden || document.getElementById('board').closest('section').hidden))
       errs.push('スコアボードのタブに戻らない');
