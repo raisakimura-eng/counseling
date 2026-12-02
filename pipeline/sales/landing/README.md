@@ -82,7 +82,9 @@ NODE_PATH=$(npm root -g) node pipeline/sales/landing/check_render.js $WORK/new.h
 - ガード：施術タスクが10件以上あるのに施術実施額の合計が0、または価格のあるタスクが3割未満の日は、締めない・日中も公開しない（KOS に価格が反映されるのを待つ）。
 - `verify.py --strict` は、売れた施術が10件以上あるのに金額0の日があれば FATAL。`daily.py` はその日を見つけると、作る前に自動で修理する。
 
-## 日中の更新（12:25・14:25・16:25・18:25・20:25 JST）
+## 日中の更新（12:25・14:25・16:25・18:25・20:25・22:05 JST）
+
+22:05 は閉院後の実績をその日のうちに出すための回（2026-12-02 追加。処理は日中と同じ）。
 
 `python3 -I pipeline/sales/daily_sales.py --intraday`（landing だけ。counselor は対象外）→ `landing/daily.py --intraday`。
 公開中のページを取得し、当日分だけを取得して（`fetch.py --exact`、`$WORK/intraday`、約10秒）、次を更新する。
