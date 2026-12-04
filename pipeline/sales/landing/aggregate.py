@@ -315,6 +315,16 @@ def by_type(raw, d):
             pay[owner[t['visitorId']]] += money(t['cost']['totalAmount'])
     out = {t: {'m': round(forecast([r for r in rows if vtype(r) == t], avg, d)), 'pay': pay[t],
                'vis': sum(1 for v, ty in owner.items() if ty == t)} for t in TYPES}
+    # 再診 booked by the clinic staff (owner's request 2026-12-04): reservations without a reservation funnel
+    # (no app / LINE / KOS Connect / coupon), i.e. entered in KOS by the clinic. Included in 再診 above.
+    first = {}
+    for r in x.visited:
+        first.setdefault(r['visitorId'], r)
+    rc = {v for v, r in first.items() if vtype(r) == '再診' and r.get('reservationFunnelCategoryName') is None}
+    out['rc'] = {'m': round(forecast([r for r in rows if vtype(r) == '再診' and r['visitorId'] in rc], avg, d)),
+                 'pay': sum(money(t['cost']['totalAmount']) for t in raw.tx.get(d, [])
+                            if t['paymentType'] != 'PREPAID_CARD' and t['status'] in ('APPROVED', 'CANCELED', 'SPENT') and t.get('visitorId') in rc),
+                 'vis': len(rc)}
     out['other'] = pay_day(raw, d) - sum(pay.values())
     return out
 

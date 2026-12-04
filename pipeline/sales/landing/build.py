@@ -224,7 +224,7 @@ def build(html, raw, today, targets, summary_text=None):
         mon = seed(consts)
         html = page.migrate(html, mon)
         consts['MON'] = mon
-    html = page.migrate_bytype(page.migrate_definitions(page.migrate_nomenu_zero(page.migrate_norate(page.migrate_live(page.migrate_summaries(html))))))
+    html = page.migrate_rc(page.migrate_definitions(page.migrate_nomenu_zero(page.migrate_norate(page.migrate_live(page.migrate_summaries(html))))))
     consts.setdefault('SUMMARIES', [])
     mon = consts['MON']
     T0 = consts['TODAY']
@@ -256,7 +256,7 @@ def build(html, raw, today, targets, summary_text=None):
     for key, year in (('DAYS_BASE', mon['by']), ('DAYS_CUR', mon['y'])):
         for rec in consts[key]:
             e = label_date(rec['date'], year)
-            if 'byT' not in rec and 'payC' in rec and e >= config.MORNING_VISITORS_FROM:
+            if ('byT' not in rec or 'rc' not in rec['byT']) and 'payC' in rec and e >= config.MORNING_VISITORS_FROM:
                 if not raw.sched.get(e):
                     raise SystemExit(f'STOP: no KOS reservation data for {e} in $WORK/raw (needed for 再診・初診別); fetch it first')
                 rec['byT'] = aggregate.by_type(raw, e)
@@ -418,7 +418,7 @@ def restate_today_nomenu(raw, consts, today):
 def restate_nomenu_page(html, raw, today):
     """--restate-nomenu: restate the closed days from config.NOMENU_ZERO_FROM and today's forecast (published before the
     0円 rule) without closing a day. Everything else stays as published."""
-    html = page.migrate_bytype(page.migrate_definitions(page.migrate_nomenu_zero(page.migrate_norate(page.migrate_live(page.migrate_summaries(html))))))
+    html = page.migrate_rc(page.migrate_definitions(page.migrate_nomenu_zero(page.migrate_norate(page.migrate_live(page.migrate_summaries(html))))))
     consts = page.get_consts(html)
     mon = consts['MON']
     done = []
@@ -494,7 +494,7 @@ def intraday(html, raw, today, now, as_of=None):
     AS_OF (aware datetime): replay an earlier hour of a finished day — the data must have been fetched up to
     that time (fetch.py --until); a reservation counts as 来院 if it was received by then."""
     from data import JST, excluded, jst, money, paid, resv, start, vtype
-    html = page.migrate_bytype(page.migrate_definitions(page.migrate_nomenu_zero(page.migrate_norate(page.migrate_live(html)))))
+    html = page.migrate_rc(page.migrate_definitions(page.migrate_nomenu_zero(page.migrate_norate(page.migrate_live(html)))))
     consts = page.get_consts(html)
     T = consts['TODAY']
     if T['date'] != dlabel(today):
@@ -596,7 +596,7 @@ def morning(html, raw, today):
     reservations, snapshot), TARGET's 本日 row and morning entry, the 「…時点」 of the footers. Nothing else:
     the closed days, coefficients and the month stay as the 0:30 run made them. Returns None when TODAY is already
     the 8:00 forecast."""
-    html = page.migrate_bytype(page.migrate_definitions(page.migrate_nomenu_zero(page.migrate_norate(page.migrate_live(html)))))
+    html = page.migrate_rc(page.migrate_definitions(page.migrate_nomenu_zero(page.migrate_norate(page.migrate_live(html)))))
     consts = page.get_consts(html)
     T0 = consts['TODAY']
     if T0['date'] != dlabel(today):

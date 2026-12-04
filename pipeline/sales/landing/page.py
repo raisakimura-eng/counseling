@@ -477,3 +477,36 @@ def migrate_bytype(html):
             raise SystemExit(f'STOP: page changed; expected {n}× {old[:60]!r}, found {c}')
         head = head.replace(old, new)
     return head + js + tail
+
+
+# ---------------------------------------------------------------- stage 8: 再診のうちクリニック予約 ----
+# Owner's request 2026-12-04. DAYS_*[i].byT.rc = {m, pay, vis}: 再診 whose reservation was taken by the clinic
+# (no reservation funnel). Shown only once a day has it (the 0:30 run adds it to the published days).
+JS_EDITS_8 = [
+    ("let oth = 0;", "let oth = 0; const rc = {m: 0, pay: 0}; const hasRc = rows.some(d => d.byT.rc);", 1),
+    ("oth += d.byT.other; });", "oth += d.byT.other; if (d.byT.rc) { rc.m += d.byT.rc.m; rc.pay += d.byT.rc.pay; } });", 1),
+    ('<th scope="col">再診 差</th>',
+     '<th scope="col">再診 差</th>${hasRc ? \'<th scope="col">うちクリニック予約 想定</th><th scope="col">うちクリニック予約 実績</th><th scope="col">うちクリニック予約 差</th>\' : \'\'}', 1),
+    ("${cell(d.byT['再診'])}${cell(d.byT['初診'])}",
+     "${cell(d.byT['再診'])}${hasRc ? (d.byT.rc ? cell(d.byT.rc) : '<td>—</td><td>—</td><td>—</td>') : ''}${cell(d.byT['初診'])}", 1),
+    ("${cell(tot['再診'])}${cell(tot['初診'])}", "${cell(tot['再診'])}${hasRc ? cell(rc) : ''}${cell(tot['初診'])}", 1),
+    ("再診・初診・その他の合計が、その日の着地結果（実決済）です。</p>`;",
+     "再診・初診・その他の合計が、その日の着地結果（実決済）です。${hasRc ? '「うちクリニック予約」は、再診のうち、アプリ・LINE などを経由せずクリニックで予約を取って来院した方です（再診に含まれます）。' : ''}</p>`;", 1),
+    ("${['再診', '初診'].map(t => `<tr><td class=\"name\">${t}</td>",
+     "${['再診', 'rc', '初診'].filter(t => d.byT[t]).map(t => `<tr><td class=\"name\">${t === 'rc' ? '└ うちクリニック予約' : t}</td>", 1),
+]
+
+
+def migrate_rc(html):
+    """Stage 8 (idempotent): 再診のうちクリニック予約 in the 再診・初診別 tables."""
+    html = migrate_bytype(html)
+    if 'const hasRc' in html:
+        return html
+    a, b = script_bounds(html)
+    js = html[a:b]
+    for old, new, n in JS_EDITS_8:
+        c = js.count(old)
+        if c != n:
+            raise SystemExit(f'STOP: page code changed; expected {n}× {old[:60]!r}, found {c}')
+        js = js.replace(old, new)
+    return html[:a] + js + html[b:]
