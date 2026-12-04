@@ -69,7 +69,7 @@ STD_ALIAS = {}
 
 
 def std_menu(title):
-    """KOS の施術タスク名 → 標準時間のメニュー名（対応が無ければ None）。追加ショット・追加kJ は対象外。"""
+    """KOS の施術タスク名 → 標準時間のメニュー名（Python 3.11 でも動く書き方にすること：日次ジョブは 3.11）（対応が無ければ None）。追加ショット・追加kJ は対象外。"""
     t = re.sub(r'[\s　]', '', title or '')
     name = STD_ALIAS.get(t) or _std_rule(t)
     return name if name in STD else None
@@ -81,11 +81,11 @@ def _std_rule(t):
     if m(r'追加'):
         return None
     if m(r'^ハイフ(フェイス)?\d+shot'):
-        return f"タイタン {m(r'(\d+)shot')[1]}shot"
+        return 'タイタン ' + m(r'(\d+)shot')[1] + 'shot'
     if m(r'^ハイフボディ\d+shot'):
-        return f"タイタン ボディ {m(r'(\d+)shot')[1]}shot"
+        return 'タイタン ボディ ' + m(r'(\d+)shot')[1] + 'shot'
     if m(r'^ザーフフェイス/?\d+shot'):
-        return f"ザーフフェイス {m(r'(\d+)shot')[1]}shot"
+        return 'ザーフフェイス ' + m(r'(\d+)shot')[1] + 'shot'
     if m(r'^アイデンシティ'):
         return 'アイデンシティ'
     if m(r'^デンシティ.*?\d+shot'):

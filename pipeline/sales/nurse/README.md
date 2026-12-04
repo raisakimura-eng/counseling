@@ -1,7 +1,7 @@
 # 看護師ダッシュボード 更新パイプライン
 
 Netlify `naa-nurse`（https://naa-nurse.netlify.app）の「NaA 看護師ダッシュボード」を、
-Excel エクスポート（施術・購入・満足度調査）ではなく KOS OpenAPI から作り直す。Python 標準ライブラリだけで動く。
+Excel エクスポート（施術・購入・満足度調査）ではなく KOS OpenAPI から作り直す。Python 標準ライブラリだけで動く。**日次ジョブの環境は Python 3.11**（3.12 以降の書き方、たとえば f-string の `{}` の中のバックスラッシュは使わない。2026-12-03・04 の 0:30 にこれで止まった）。変えたら `python3.11 -I -m py_compile` で確かめる。
 
 > **患者データはリポジトリに入れない。** API の生データ・生成した HTML は作業フォルダ（`/tmp/sales-work/nurse`、chmod 700）に置く。
 
